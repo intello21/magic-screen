@@ -1,5 +1,5 @@
 import { device } from "@shared/device";
-import { generateXpm2, type TextElement, type XpmBitmapElement } from "@busy-app/busy-lib";
+import type { TextElement, XpmBitmapElement } from "@busy-app/busy-lib";
 import manifest from "./appmeta/manifest.json";
 
 /** The name the app draws under; the device clears elements by this id. */
@@ -19,8 +19,7 @@ const STATUS_TIMEOUT_MS = 2000;
 const BLINK_MS = 400;
 /**
  * First row of the dark background strip behind the status text.
- * The "tiny" font is 5 px tall and centred on its y coordinate.
- * Text at y = 13 occupies rows 11–15; one margin row above → y ≥ 10.
+ * Text at y = 15 bottom_left; strip covers rows 10–15.
  */
 const STATUS_BG_Y = 10;
 
@@ -72,14 +71,118 @@ const pixels = new Uint8Array(WIDTH * HEIGHT);
 const cursor = { x: WIDTH >> 1, y: HEIGHT >> 1 };
 let axis: Axis = "h";
 
+/* ── XPM rendering cache ───────────────────────────────────────── */
+
+/**
+ * XPM2 format produced inline, without generateXpm2's per-pixel
+ * validation.  The header+palette is rebuilt only when colours
+ * change (config reload).  Row strings are cached and only rebuilt
+ * for rows whose dirty flag is set.
+ */
+
+/** Reusable 72-char buffer — avoids per-character string concatenation. */
+const rowBuf: string[] = new Array<string>(WIDTH);
+/** Pre-built solid background row (72 × 'b'). */
+const BG_ROW = "b".repeat(WIDTH);
+
+/**
+ * xpmParts[0]  = header + palette (4 fixed colours, never changes mid-session)
+ * xpmParts[1…16] = row strings, updated incrementally
+ */
+const xpmParts: string[] = new Array<string>(1 + HEIGHT).fill("");
+/** Per-row dirty flag: 1 = needs rebuild before next render. */
+const dirtyRow = new Uint8Array(HEIGHT);
+/** Cached result of xpmParts.join("\n"); rebuilt only when a row changed. */
+let cachedXpm = "";
+
+function invalidateRow(y: number): void {
+  if (y >= 0 && y < HEIGHT) dirtyRow[y] = 1;
+}
+
+function invalidateAll(): void {
+  dirtyRow.fill(1);
+}
+
+function invalidateStatusRows(): void {
+  for (let y = STATUS_BG_Y; y < HEIGHT; y++) dirtyRow[y] = 1;
+}
+
+/**
+ * Rebuild the fixed XPM2 header.  Always declares 4 palette entries
+ * (unused symbols in the grid are harmless) so the header string
+ * stays stable between frames.
+ */
+function rebuildXpmHeader(): void {
+  xpmParts[0] =
+    `! XPM2\n${WIDTH} ${HEIGHT} 4 1\n. c none\n# c ${config.lineColor}\no c ${config.cursorColor}\nb c #000000`;
+}
+
+/** Build one unshifted row string from pixel data + overlays. */
+function buildRow(y: number, showCursor: boolean, showBg: boolean): string {
+  if (showBg && y >= STATUS_BG_Y) return BG_ROW;
+  const base = y * WIDTH;
+  for (let x = 0; x < WIDTH; x++) {
+    rowBuf[x] = pixels[base + x] === 1 ? "#" : ".";
+  }
+  if (showCursor && y === cursor.y) rowBuf[cursor.x] = "o";
+  return rowBuf.join("");
+}
+
+/** Build one shifted row for the shake animation (infrequent). */
+function buildShiftedRow(
+  y: number, shiftX: number, shiftY: number,
+  showCursor: boolean, showBg: boolean,
+): string {
+  if (showBg && y >= STATUS_BG_Y) return BG_ROW;
+  for (let x = 0; x < WIDTH; x++) {
+    const sx = x - shiftX;
+    const sy = y - shiftY;
+    let ch = ".";
+    if (sx >= 0 && sx < WIDTH && sy >= 0 && sy < HEIGHT && pixels[sy * WIDTH + sx] === 1) {
+      ch = "#";
+    }
+    if (showCursor && sx === cursor.x && sy === cursor.y) ch = "o";
+    rowBuf[x] = ch;
+  }
+  return rowBuf.join("");
+}
+
+/** Produce the full XPM2 string, rebuilding only dirty rows. */
+function screenXpm(shiftX = 0, shiftY = 0): string {
+  const showCursor = config.showCursor && cursorOn;
+  const showBg = statusVisible && config.showInfo;
+
+  if (shiftX !== 0 || shiftY !== 0) {
+    /* Shake animation: every row is shifted, rebuild all.
+       Mark cache stale so the next normal frame rebuilds cleanly. */
+    for (let y = 0; y < HEIGHT; y++) {
+      xpmParts[y + 1] = buildShiftedRow(y, shiftX, shiftY, showCursor, showBg);
+    }
+    dirtyRow.fill(1);
+    cachedXpm = xpmParts.join("\n");
+    return cachedXpm;
+  }
+
+  /* Normal path: incremental. */
+  let anyDirty = false;
+  for (let y = 0; y < HEIGHT; y++) {
+    if (dirtyRow[y]) {
+      xpmParts[y + 1] = buildRow(y, showCursor, showBg);
+      dirtyRow[y] = 0;
+      anyDirty = true;
+    }
+  }
+  if (anyDirty) {
+    cachedXpm = xpmParts.join("\n");
+  }
+  return cachedXpm;
+}
+
 /* ── activity / status bar / cursor blink ──────────────────────── */
 
-/** True while the status overlay is visible (auto-hides after STATUS_TIMEOUT_MS). */
 let statusVisible = false;
-/** Shared timer: when it fires both the status bar hides and the cursor stops blinking. */
 let activityTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** Cursor blink state — only toggles while user is active. */
 let cursorOn = true;
 let blinkTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -88,6 +191,7 @@ function startBlink(): void {
   cursorOn = true;
   blinkTimer = setInterval(() => {
     cursorOn = !cursorOn;
+    invalidateRow(cursor.y);
     requestDraw();
   }, BLINK_MS);
 }
@@ -97,18 +201,26 @@ function stopBlink(): void {
     clearInterval(blinkTimer);
     blinkTimer = null;
   }
-  cursorOn = true;
+  if (!cursorOn) {
+    cursorOn = true;
+    invalidateRow(cursor.y);
+  }
 }
 
-/** Called on every user action: shows the status bar briefly and starts the cursor blink. */
 function onUserAction(): void {
-  if (config.showInfo) statusVisible = true;
+  if (config.showInfo && !statusVisible) {
+    statusVisible = true;
+    invalidateStatusRows();
+  }
   startBlink();
 
   if (activityTimer !== null) clearTimeout(activityTimer);
   activityTimer = setTimeout(() => {
     activityTimer = null;
-    statusVisible = false;
+    if (statusVisible) {
+      statusVisible = false;
+      invalidateStatusRows();
+    }
     stopBlink();
     requestDraw();
   }, STATUS_TIMEOUT_MS);
@@ -121,46 +233,8 @@ let dirty = true;
 let lastDrawAt = 0;
 const FRAME_MS = 33;
 
-/* ── rendering ─────────────────────────────────────────────────── */
+/* ── draw + flush ──────────────────────────────────────────────── */
 
-/**
- * Builds the full 72×16 XPM.  When the status bar is visible a dark
- * strip covers the bottom 6 rows (y 10–15) so the text stays readable.
- */
-function screenXpm(shiftX = 0, shiftY = 0): string {
-  const showCursor = config.showCursor && cursorOn;
-  const showBg = statusVisible && config.showInfo;
-  const rows: string[] = [];
-  for (let y = 0; y < HEIGHT; y++) {
-    let row = "";
-    for (let x = 0; x < WIDTH; x++) {
-      const sx = x - shiftX;
-      const sy = y - shiftY;
-      let ch = ".";
-      if (sx >= 0 && sx < WIDTH && sy >= 0 && sy < HEIGHT && pixels[sy * WIDTH + sx] === 1) {
-        ch = "#";
-      }
-      if (showCursor && sx === cursor.x && sy === cursor.y) ch = "o";
-      if (showBg && y >= STATUS_BG_Y) ch = "b";
-      row += ch;
-    }
-    rows.push(row);
-  }
-  const palette: Record<string, string> = { ".": "none", "#": config.lineColor };
-  if (showCursor) palette.o = config.cursorColor;
-  if (showBg) palette.b = "#000000";
-  return generateXpm2({ palette, grid: rows });
-}
-
-/**
- * Sends the full-screen canvas and the status text to the device.
- *
- * The "status" text element is ALWAYS included in every draw call.
- * DisplayDraw keeps elements alive by id; omitting an element does
- * NOT remove it.  When the status bar should be hidden the element
- * is sent with an empty string and a transparent color so the
- * firmware replaces the old visible text with nothing.
- */
 async function draw(shiftX = 0, shiftY = 0): Promise<void> {
   const canvas: XpmBitmapElement = {
     id: "canvas",
@@ -224,7 +298,10 @@ function litSegment(fromX: number, fromY: number, toX: number, toY: number): voi
   let x = fromX;
   let y = fromY;
   for (;;) {
-    if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT) pixels[y * WIDTH + x] = 1;
+    if (x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT) {
+      pixels[y * WIDTH + x] = 1;
+      dirtyRow[y] = 1;
+    }
     if (x === toX && y === toY) break;
     x += dx;
     y += dy;
@@ -232,6 +309,7 @@ function litSegment(fromX: number, fromY: number, toX: number, toY: number): voi
 }
 
 function moveCursor(delta: number): void {
+  invalidateRow(cursor.y);
   const fromX = cursor.x;
   const fromY = cursor.y;
   if (axis === "h") {
@@ -240,6 +318,7 @@ function moveCursor(delta: number): void {
     cursor.y = Math.min(HEIGHT - 1, Math.max(0, cursor.y + delta));
   }
   litSegment(fromX, fromY, cursor.x, cursor.y);
+  invalidateRow(cursor.y);
   onUserAction();
   requestDraw();
 }
@@ -266,6 +345,7 @@ function shakeAndClear(): void {
       pixels.fill(0);
       cursor.x = WIDTH >> 1;
       cursor.y = HEIGHT >> 1;
+      invalidateAll();
       litSegment(cursor.x, cursor.y, cursor.x, cursor.y);
       requestDraw();
       return;
@@ -290,9 +370,14 @@ function cleanup(unbind: () => void): void {
 }
 
 function main(): void {
+  rebuildXpmHeader();
+  invalidateAll();
+
   let stopped = false;
 
   void loadConfig().then(() => {
+    rebuildXpmHeader();
+    invalidateAll();
     litSegment(cursor.x, cursor.y, cursor.x, cursor.y);
     onUserAction();
     requestDraw();
