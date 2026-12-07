@@ -1,0 +1,30 @@
+{
+  "format_version": 1,
+  "version": 1,
+  "fields": {
+    "line_color": {
+      "type": "color",
+      "label": "Line color",
+      "description": "Color of the drawn lines",
+      "default": "#FFFFFFFF"
+    },
+    "show_cursor": {
+      "type": "boolean",
+      "label": "Show cursor",
+      "description": "Display a colored dot at the cursor position",
+      "default": true
+    },
+    "cursor_color": {
+      "type": "color",
+      "label": "Cursor color",
+      "description": "Color of the cursor dot",
+      "default": "#FF4040FF"
+    },
+    "show_info": {
+      "type": "boolean",
+      "label": "Show info line",
+      "description": "Show the axis and position status line at the bottom",
+      "default": true
+    }
+  }
+}
