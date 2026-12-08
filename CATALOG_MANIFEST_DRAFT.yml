@@ -6,7 +6,7 @@ sourcecode:
 
 category: art
 
-short_description: "Draw on the BUSY Bar screen with the encoder knob, then shake to erase"
+short_description: "Draw on the BUSY Bar with the encoder, then long-press Start to shake the screen clean."
 
 description: "@README.md"
 

@@ -5,11 +5,15 @@ A pixel drawing app for the BUSY Bar. Turn the encoder to draw lines on the full
 ## How to use
 
 - **Encoder (turn):** Move the cursor and draw a line in the current direction (horizontal or vertical)
-- **OK (press):** Switch drawing axis between horizontal and vertical. The LED color changes to indicate the active axis: cyan for horizontal, magenta for vertical
+- **OK (press):** Switch drawing axis between horizontal and vertical
 - **Start (long press):** Shake the screen and erase the entire drawing, just like flipping a classic drawing toy upside down
 - **Back (press):** Exit the app
 
 The cursor starts in the center of the screen. A colored dot marks its position and blinks briefly after each action so you can spot it among drawn lines. A status bar appears at the bottom for two seconds after each input, showing the active axis, cursor coordinates, and a reminder that OK switches the axis. It then fades away to give you the full screen for drawing.
+
+## The status LED
+
+The status LED pulses briefly when the app starts, and again every time you switch the drawing axis with OK, in the color of the axis you just selected: cyan for horizontal, magenta for vertical. Each switch fires a single notification, which the bar plays as about three quick pulses. The LED stays off the rest of the time, so drawing with the encoder never makes it flicker.
 
 ## Settings
 

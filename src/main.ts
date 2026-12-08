@@ -26,6 +26,16 @@ const STATUS_BG_Y = 10;
 const LED_H = "#00E5FFFF";
 const LED_V = "#FF40FFFF";
 
+/**
+ * Colour waiting to ride along with the next draw.
+ *
+ * `led_notification_color` fires a notification animation, so sending it on
+ * every frame would blink the LED continuously. It is only queued when the
+ * drawing axis changes. The firmware ignores it on a draw without elements,
+ * which is why it travels with a real frame instead of being sent on its own.
+ */
+let pendingLed: string | null = LED_H;
+
 interface Config {
   lineColor: string;
   showCursor: boolean;
@@ -256,12 +266,16 @@ async function draw(shiftX = 0, shiftY = 0): Promise<void> {
     align: "bottom_left",
     display: "front",
   };
-  await device.DisplayDraw({
+  const payload: Parameters<typeof device.DisplayDraw>[0] = {
     application_name: APP,
     priority: DRAW_PRIORITY,
-    led_notification_color: axis === "h" ? LED_H : LED_V,
     elements: [canvas, statusEl],
-  });
+  };
+  if (pendingLed !== null) {
+    payload.led_notification_color = pendingLed;
+    pendingLed = null;
+  }
+  await device.DisplayDraw(payload);
 }
 
 async function flush(): Promise<void> {
@@ -325,6 +339,7 @@ function moveCursor(delta: number): void {
 
 function switchAxis(): void {
   axis = axis === "h" ? "v" : "h";
+  pendingLed = axis === "h" ? LED_H : LED_V;
   onUserAction();
   requestDraw();
 }
